@@ -1,0 +1,16 @@
+# Xcode
+#
+build/
+DerivedData/
+*.hmap
+*.ipa
+*.xcuserstate
+
+# Git
+.git/
+
+# macOS
+.DS_Store
+
+# Brain Artifacts
+brain/
