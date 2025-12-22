@@ -4,13 +4,22 @@ import SwiftUI
 import Combine
 import Vision
 
-class PhotoLibraryService: ObservableObject {
+@MainActor
+class PhotoLibraryService: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var photoGroups: [PhotoGroup] = []
     @Published var permissionStatus: PHAuthorizationStatus = .notDetermined
     @Published var isLoading: Bool = false
     @Published var analysisProgress: Double = 0.0
     @Published var totalAnalysisCount: Int = 0
     @Published var currentAnalysisIndex: Int = 0
+    
+    // Memoized flattened data for HomeView performance
+    @Published var dayGroups: [DayPhotoGroup] = []
+    @Published var allDetectedAssets: [PHAsset] = []
+    
+    // Persistent set of IDs the user wants to keep (archive)
+    @Published var keptAssetIds: Set<String> = []
+    private let keptAssetsKey = "com.photocleaner.keptAssetIds"
     
     // Clustering thresholds
     private let timeInterval: TimeInterval = 1200 // 20 minutes window
@@ -24,13 +33,69 @@ class PhotoLibraryService: ObservableObject {
     // Safety: ID to track the current analysis run and prevent ghost updates
     private var activeAnalysisId: UUID?
     
-    init() {
+    override init() {
+        super.init()
+        loadKeptAssets()
         loadCache()
         checkPermission()
+        PHPhotoLibrary.shared().register(self)
+        
         if permissionStatus == .authorized || permissionStatus == .limited {
             Task {
                 await fetchAndGroupPhotos()
             }
+        }
+    }
+    
+    deinit {
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    }
+    
+    // MARK: - Archiving (Keep) Logic
+    
+    private func loadKeptAssets() {
+        if let saved = UserDefaults.standard.stringArray(forKey: keptAssetsKey) {
+            keptAssetIds = Set(saved)
+        }
+    }
+    
+    private func saveKeptAssets() {
+        UserDefaults.standard.set(Array(keptAssetIds), forKey: keptAssetsKey)
+    }
+    
+    func archiveAssets(_ assets: [PHAsset]) {
+        let ids = assets.map { $0.localIdentifier }
+        keptAssetIds.formUnion(ids)
+        saveKeptAssets()
+        
+        // Immediate Local UI Update (Instant Feedback)
+        withAnimation {
+            self.photoGroups = self.photoGroups.compactMap { group in
+                let updatedAssets = group.assets.filter { !keptAssetIds.contains($0.localIdentifier) }
+                // Only keep groups with at least 2 photos
+                return updatedAssets.count >= 2 ? PhotoGroup(assets: updatedAssets) : nil
+            }
+            self.refreshMemoizedData()
+        }
+        
+        // Re-group to ensure consistency
+        Task { await fetchAndGroupPhotos(silently: true) }
+    }
+    
+    func unarchiveAssets(_ assets: [PHAsset]) {
+        let ids = assets.map { $0.localIdentifier }
+        keptAssetIds.subtract(ids)
+        saveKeptAssets()
+        
+        // Re-group to show unarchived photos again
+        Task { await fetchAndGroupPhotos(silently: true) }
+    }
+    
+    // MARK: - PHPhotoLibraryChangeObserver
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        // Trigger a silent refresh when the library changes externally
+        Task {
+            await fetchAndGroupPhotos(silently: true)
         }
     }
     
@@ -51,7 +116,6 @@ class PhotoLibraryService: ObservableObject {
         }
     }
     
-    @MainActor
     func fetchAndGroupPhotos(silently: Bool = false) async {
         guard !isLoading else { return }
         
@@ -75,12 +139,20 @@ class PhotoLibraryService: ObservableObject {
         // Step 1: Fetch photos and group by time (Fast)
         let fetchOptions = PHFetchOptions()
         fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let allPhotos = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        let allPhotosFetch = PHAsset.fetchAssets(with: .image, options: fetchOptions)
+        
+        // Filter out archived assets
+        var allPhotos: [PHAsset] = []
+        allPhotosFetch.enumerateObjects { asset, _, _ in
+            if !self.keptAssetIds.contains(asset.localIdentifier) {
+                allPhotos.append(asset)
+            }
+        }
         
         var timeGroups: [[PHAsset]] = []
         var currentAssets: [PHAsset] = []
         
-        allPhotos.enumerateObjects { asset, _, _ in
+        for asset in allPhotos {
             if let lastAsset = currentAssets.last,
                let lastDate = lastAsset.creationDate,
                let currentDate = asset.creationDate {
@@ -108,65 +180,115 @@ class PhotoLibraryService: ObservableObject {
             return
         }
         
-        // 1. Fetch ALL feature prints first (in parallel)
+        // 1. Fetch ALL feature prints first (in batches for memory safety)
+        let currentCache = self.featurePrintCache
         print("🔍 Starting analysis for \(allTargetAssets.count) photos (RunID: \(runId))")
-        let featurePrints = await self.fetchAllFeaturePrints(for: allTargetAssets, runId: runId)
+        let featurePrints = await self.fetchAllFeaturePrints(for: allTargetAssets, runId: runId, cache: currentCache)
         
         // Final safety check: if a new run started while we were analyzing, discard results
         guard self.activeAnalysisId == runId else { return }
         
-        // 2. Perform grouping using the fetched prints
-        var finalGroups: [PhotoGroup] = []
-        for timeGroup in timeGroups {
-            let visualSubGroups = self.clusterBySimilarity(assets: timeGroup, prints: featurePrints)
-            for visualGroup in visualSubGroups {
-                if visualGroup.count > 1 {
-                    finalGroups.append(PhotoGroup(assets: visualGroup))
+        // 2. Perform grouping using the fetched prints (Offload heavy work to background)
+        let threshold = self.similarityThreshold
+        let finalGroups = await Task.detached(priority: .userInitiated) {
+            var groups: [PhotoGroup] = []
+            for timeGroup in timeGroups {
+                let visualSubGroups = PhotoLibraryService.clusterBySimilarity(assets: timeGroup, prints: featurePrints, threshold: threshold)
+                for visualGroup in visualSubGroups {
+                    if visualGroup.count > 1 {
+                        groups.append(PhotoGroup(assets: visualGroup))
+                    }
                 }
+            }
+            return groups
+        }.value
+        
+        // Step 3: Update UI on Main Actor
+        await MainActor.run {
+            if self.activeAnalysisId == runId {
+                self.photoGroups = finalGroups
+                self.refreshMemoizedData()
             }
         }
         
-        self.photoGroups = finalGroups
-        self.saveCache()
+        // Step 4: Merge new prints into cache and save (on Main Actor)
+        let newlyGenerated = featurePrints.filter { currentCache[$0.key] == nil }
+        if !newlyGenerated.isEmpty {
+            let newPrintsData = await self.encodePrints(newlyGenerated)
+            self.featurePrintCache.merge(newPrintsData) { (_, new) in new }
+            self.saveCache()
+        }
     }
     
-    private func fetchAllFeaturePrints(for assets: [PHAsset], runId: UUID) async -> [String: VNFeaturePrintObservation] {
-        let totalCount = assets.count
+    private func refreshMemoizedData() {
+        let groups = self.photoGroups
+        let dict = Dictionary(grouping: groups) { $0.creationDay }
         
-        return await withTaskGroup(of: (String, VNFeaturePrintObservation?).self) { group in
-            for asset in assets {
-                group.addTask {
-                    let print = await self.getFeaturePrint(for: asset)
-                    return (asset.localIdentifier, print)
-                }
-            }
+        let sortedDayGroups = dict.keys.sorted(by: >).compactMap { day -> DayPhotoGroup? in
+            guard let similarityGroups = dict[day] else { return nil }
+            return DayPhotoGroup(
+                id: day,
+                dateLabel: similarityGroups.first?.dateLabel ?? "",
+                similarityGroups: similarityGroups.sorted { ($0.assets.first?.creationDate ?? Date()) > ($1.assets.first?.creationDate ?? Date()) }
+            )
+        }
+        
+        self.dayGroups = sortedDayGroups
+        self.allDetectedAssets = sortedDayGroups.flatMap { $0.similarityGroups.flatMap { $0.assets } }
+    }
+    
+    private func fetchAllFeaturePrints(for assets: [PHAsset], runId: UUID, cache: [String: Data]) async -> [String: VNFeaturePrintObservation] {
+        let totalCount = assets.count
+        var results: [String: VNFeaturePrintObservation] = [:]
+        
+        // Batch size to prevent memory explosion
+        let batchSize = 30
+        var completedCount = 0
+        
+        for i in stride(from: 0, to: totalCount, by: batchSize) {
+            let end = min(i + batchSize, totalCount)
+            let batch = Array(assets[i..<end])
             
-            var results: [String: VNFeaturePrintObservation] = [:]
-            var completedCount = 0
-            
-            for await (id, print) in group {
-                completedCount += 1
-                let currentCompleted = completedCount
-                
-                // Only update UI if this is the active run
-                await MainActor.run {
-                    if self.activeAnalysisId == runId {
-                        self.currentAnalysisIndex = currentCompleted
-                        if totalCount > 0 {
-                            self.analysisProgress = min(1.0, Double(currentCompleted) / Double(totalCount))
-                        }
+            let batchResults = await withTaskGroup(of: (String, VNFeaturePrintObservation?).self) { group in
+                for asset in batch {
+                    group.addTask {
+                        let print = await self.getFeaturePrint(for: asset, cache: cache)
+                        return (asset.localIdentifier, print)
                     }
                 }
                 
-                if let print = print {
-                    results[id] = print
+                var results: [String: VNFeaturePrintObservation] = [:]
+                for await (id, print) in group {
+                    if let print = print {
+                        results[id] = print
+                    }
+                }
+                return results
+            }
+            
+            results.merge(batchResults) { (current, _) in current }
+            completedCount += batch.count
+            
+            // Update UI Progress
+            let currentCompleted = completedCount
+            await MainActor.run {
+                if self.activeAnalysisId == runId {
+                    self.currentAnalysisIndex = currentCompleted
+                    if totalCount > 0 {
+                        self.analysisProgress = min(1.0, Double(currentCompleted) / Double(totalCount))
+                    }
                 }
             }
-            return results
+            
+            // Check if this run is still active
+            let stillActive = await MainActor.run { self.activeAnalysisId == runId }
+            if !stillActive { break }
         }
+        
+        return results
     }
     
-    private func clusterBySimilarity(assets: [PHAsset], prints: [String: VNFeaturePrintObservation]) -> [[PHAsset]] {
+    nonisolated static func clusterBySimilarity(assets: [PHAsset], prints: [String: VNFeaturePrintObservation], threshold: Float) -> [[PHAsset]] {
         var groups: [[(PHAsset, VNFeaturePrintObservation)]] = []
         
         for asset in assets {
@@ -177,7 +299,7 @@ class PhotoLibraryService: ObservableObject {
                 var distance: Float = 0
                 do {
                     try group[0].1.computeDistance(&distance, to: featurePrint)
-                    if distance <= self.similarityThreshold {
+                    if distance <= threshold {
                         groups[index].append((asset, featurePrint))
                         addedToGroup = true
                         break
@@ -190,47 +312,55 @@ class PhotoLibraryService: ObservableObject {
         return groups.map { group in group.map { $0.0 } }
     }
     
-    private func getFeaturePrint(for asset: PHAsset) async -> VNFeaturePrintObservation? {
-        // 1. Check Memory Cache
-        if let cachedData = featurePrintCache[asset.localIdentifier],
+    private func getFeaturePrint(for asset: PHAsset, cache: [String: Data]) async -> VNFeaturePrintObservation? {
+        // 1. Check Memory Cache (Snapshot)
+        if let cachedData = cache[asset.localIdentifier],
            let observation = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: cachedData) {
             return observation
         }
         
-        // 2. Generate if not cached
+        // 2. Generate if not already available using a small thumbnail
         return await withCheckedContinuation { continuation in
             let options = PHImageRequestOptions()
             options.isSynchronous = false
-            options.deliveryMode = .highQualityFormat
+            options.deliveryMode = .fastFormat
             options.isNetworkAccessAllowed = true
             
-            // Using requestImageDataAndOrientation for more reliable Vision input
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
-                guard let data = data else {
+            // Use analytical size: 64x64 is plenty for feature prints and saves massive RAM
+            PHImageManager.default().requestImage(for: asset, targetSize: self.analysisSize, contentMode: .aspectFill, options: options) { image, _ in
+                guard let image = image else {
                     continuation.resume(returning: nil)
                     return
                 }
                 
-                let requestHandler = VNImageRequestHandler(data: data, options: [:])
-                let request = VNGenerateImageFeaturePrintRequest()
-                
-                do {
-                    try requestHandler.perform([request])
-                    if let observation = request.results?.first as? VNFeaturePrintObservation {
-                        if let encoded = try? NSKeyedArchiver.archivedData(withRootObject: observation, requiringSecureCoding: true) {
-                            DispatchQueue.main.async {
-                                self.featurePrintCache[asset.localIdentifier] = encoded
-                            }
+                // Autoreleasepool ensures Vision observations are cleared quickly
+                autoreleasepool {
+                    let requestHandler = VNImageRequestHandler(cgImage: image.cgImage!, options: [:])
+                    let request = VNGenerateImageFeaturePrintRequest()
+                    
+                    do {
+                        try requestHandler.perform([request])
+                        if let observation = request.results?.first as? VNFeaturePrintObservation {
+                            continuation.resume(returning: observation)
+                        } else {
+                            continuation.resume(returning: nil)
                         }
-                        continuation.resume(returning: observation)
-                    } else {
+                    } catch {
                         continuation.resume(returning: nil)
                     }
-                } catch {
-                    continuation.resume(returning: nil)
                 }
             }
         }
+    }
+
+    private func encodePrints(_ prints: [String: VNFeaturePrintObservation]) async -> [String: Data] {
+        var encoded: [String: Data] = [:]
+        for (id, observation) in prints {
+            if let data = try? NSKeyedArchiver.archivedData(withRootObject: observation, requiringSecureCoding: true) {
+                encoded[id] = data
+            }
+        }
+        return encoded
     }
     
     // MARK: - Cache Persistence
@@ -250,7 +380,7 @@ class PhotoLibraryService: ObservableObject {
         } catch { print("Failed to load cache: \(error)") }
     }
     
-    private func getCacheURL() -> URL? {
+    nonisolated private func getCacheURL() -> URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent(cacheFileName)
     }
     
@@ -288,12 +418,32 @@ class PhotoLibraryService: ObservableObject {
     }
 }
 
+// Performance-optimized data structures
+struct DayPhotoGroup: Identifiable {
+    let id: Date
+    let dateLabel: String
+    let similarityGroups: [PhotoGroup]
+}
+
 struct PhotoGroup: Identifiable {
-    let id = UUID()
+    var id: String { assets.first?.localIdentifier ?? UUID().uuidString }
     let assets: [PHAsset]
     var selection: Set<String> = []
     
     var representativeAsset: PHAsset? { assets.first }
+    
+    var creationDay: Date {
+        guard let date = assets.first?.creationDate else { return Date.distantPast }
+        return Calendar.current.startOfDay(for: date)
+    }
+    
+    var dateLabel: String {
+        guard let first = assets.first?.creationDate else { return "" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.dateFormat = "yyyy년 M월 d일"
+        return formatter.string(from: first)
+    }
     
     var dateRangeString: String {
         guard let first = assets.first?.creationDate else { return "" }

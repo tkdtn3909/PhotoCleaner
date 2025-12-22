@@ -118,25 +118,3 @@ struct PhotoGroupDetailView: View {
         }
     }
 }
-
-struct SelectablePhotoCard: View {
-    let asset: PHAsset
-    let isSelected: Bool
-    let action: () -> Void
-    
-    var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                ThumbnailView(asset: asset, size: CGSize(width: 200, height: 200))
-                    .cornerRadius(12)
-                
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 24))
-                    .foregroundColor(isSelected ? .blue : .white)
-                    .padding(8)
-                    .shadow(radius: 2)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
