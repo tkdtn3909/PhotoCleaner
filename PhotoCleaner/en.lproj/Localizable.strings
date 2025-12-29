@@ -1,0 +1,40 @@
+/* English Localizable.strings */
+
+"사진 접근 권한이 필요해요" = "Photo Access Required";
+"비슷한 사진을 묶어서 보여드리기 위해\n사진첩 접근 권한이 꼭 필요합니다." = "We need access to your photo library to group similar photos together.";
+"권한 허용하기" = "Allow Access";
+
+"비슷한 사진 분석 중... (%lld/%lld)" = "Analyzing similar photos... (%lld/%lld)";
+"정리할 비슷한 사진이 없어요" = "No similar photos to clean up";
+"다시 불러오기" = "Refresh";
+
+"비슷한 사진" = "Similar Photos";
+"선택" = "Select";
+"취소" = "Cancel";
+
+"삭제" = "Delete";
+"보관" = "Archive";
+
+"장" = " photos";
+"%lld장" = "%lld photos";
+
+"상세 보기" = "Detail View";
+"%lld장의 사진이 선택됨" = "%lld photos selected";
+"선택 해제" = "Deselect All";
+"전체 선택" = "Select All";
+"삭제하기" = "Delete";
+
+"사진 삭제 확인" = "Confirm Deletion";
+"선택한 %lld장의 사진을 정말 삭제할까요?" = "Are you sure you want to delete the selected %lld photos?";
+"취소" = "Cancel";
+
+"뒤로" = "Back";
+
+"보관된 사진" = "Archived Photos";
+"닫기" = "Close";
+"완료" = "Done";
+"사진 영구 삭제" = "Permanently Delete Photos";
+"선택한 %lld장의 사진을 영구히 삭제하시겠습니까?" = "Are you sure you want to permanently delete the selected %lld photos?";
+"보관된 사진이 없습니다" = "No archived photos";
+"정리 목록에서 '보관'을 누르면 이곳에 나타납니다." = "Photos you 'Archive' will appear here.";
+"복원" = "Restore";

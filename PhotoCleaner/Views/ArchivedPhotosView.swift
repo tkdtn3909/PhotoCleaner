@@ -52,7 +52,7 @@ struct ArchivedPhotosView: View {
             .alert(isPresented: $showingDeleteAlert) {
                 Alert(
                     title: Text("사진 영구 삭제"),
-                    message: Text("선택한 \(selection.count)장의 사진을 영구히 삭제하시겠습니까?"),
+                    message: Text(String(format: NSLocalizedString("선택한 %lld장의 사진을 영구히 삭제하시겠습니까?", comment: ""), selection.count)),
                     primaryButton: .destructive(Text("삭제")) {
                         deleteSelected()
                     },

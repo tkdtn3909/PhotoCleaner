@@ -1,0 +1,3 @@
+/* Chinese InfoPlist.strings */
+"NSPhotoLibraryUsageDescription" = "为了将相似照片分组整理，需要您的相册访问权限。";
+"NSPhotoLibraryAddUsageDescription" = "为了整理和管理照片，需要您的访问权限。";

@@ -1,12 +1,6 @@
 import SwiftUI
 import Photos
 
-struct PhotoDetailItem: Identifiable {
-    var id: String { initialAsset.localIdentifier }
-    let initialAsset: PHAsset
-    let allAssets: [PHAsset]
-}
-
 struct HomeView: View {
     @StateObject private var photoService = PhotoLibraryService()
     @State private var isEditMode = false
@@ -35,7 +29,12 @@ struct HomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .systemBackground).ignoresSafeArea())
             .safeAreaInset(edge: .top) {
-                mainHeader
+                HomeHeader(
+                    photoService: photoService,
+                    isEditMode: $isEditMode,
+                    selection: $selection,
+                    showingArchiveSheet: $showingArchiveSheet
+                )
             }
             .overlay(alignment: .bottom) {
                 if isEditMode && !selection.isEmpty {
@@ -70,7 +69,7 @@ struct HomeView: View {
                 Text("\(Int(photoService.analysisProgress * 100))%")
                     .font(.headline)
             }
-            Text("비슷한 사진 분석 중... (\(photoService.currentAnalysisIndex)/\(photoService.totalAnalysisCount))")
+            Text(String(format: NSLocalizedString("비슷한 사진 분석 중... (%lld/%lld)", comment: ""), photoService.currentAnalysisIndex, photoService.totalAnalysisCount))
                 .font(.subheadline)
                 .foregroundColor(.secondary)
             Spacer()
@@ -159,75 +158,11 @@ struct HomeView: View {
         }
     }
     
-    private var mainHeader: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                Text("비슷한 사진들")
-                    .font(.system(size: 28, weight: .bold))
-                
-                Spacer()
-                
-                HStack(spacing: 12) {
-                    // Selection/Action Toggle
-                    if !photoService.photoGroups.isEmpty {
-                        circularButton(
-                            icon: isEditMode ? "trash.fill" : "trash",
-                            color: isEditMode ? .red : .blue
-                        ) {
-                            withAnimation {
-                                isEditMode.toggle()
-                                if !isEditMode { selection.removeAll() }
-                            }
-                        }
-                    }
-                    
-                    // Archive Button
-                    circularButton(icon: "archivebox", color: .blue) {
-                        showingArchiveSheet = true
-                    }
-                }
-            }
-            .padding(.horizontal)
-            .padding(.top, 10)
-            .padding(.bottom, 0)
-        }
-        .background {
-            ZStack {
-                // Background that bleeds into the status bar
-                Color.clear
-                    .background(.regularMaterial)
-                    .ignoresSafeArea(edges: .top)
-            }
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.8),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .ignoresSafeArea(edges: .top)
-        }
-    }
-    
-    private func circularButton(icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundColor(color)
-                .frame(width: 36, height: 36)
-                .background(Color(uiColor: .systemGray6))
-                .clipShape(Circle())
-        }
-    }
     private func sectionHeader(for title: String, count: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(title)
                 .font(.subheadline.bold())
-            Text("\(count)장")
+            Text(String(format: NSLocalizedString("%lld장", comment: ""), count))
                 .font(.subheadline)
                 .foregroundColor(.blue)
             Spacer()

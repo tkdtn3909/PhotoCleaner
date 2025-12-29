@@ -1,14 +1,13 @@
 import SwiftUI
 import Photos
 
-extension PHAsset: @retroactive Identifiable {
-    public var id: String { localIdentifier }
-}
+
 
 struct ThumbnailView: View {
     let asset: PHAsset
     @Environment(\.displayScale) var displayScale
     @State private var image: UIImage? = nil
+    @State private var requestID: PHImageRequestID? = nil
     
     var body: some View {
         // Base placeholder that defines the stable size
@@ -26,9 +25,21 @@ struct ThumbnailView: View {
             .onAppear {
                 loadImage()
             }
+            .onDisappear {
+                cancelLoad()
+            }
+    }
+    
+    private func cancelLoad() {
+        if let id = requestID {
+            PHImageManager.default().cancelImageRequest(id)
+            requestID = nil
+        }
     }
     
     private func loadImage() {
+        cancelLoad() // Cancel any existing request
+        
         let manager = PHImageManager.default()
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -39,7 +50,7 @@ struct ThumbnailView: View {
         let approximateWidth: CGFloat = 150
         let targetSize = CGSize(width: approximateWidth * displayScale, height: approximateWidth * displayScale)
         
-        manager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { result, _ in
+        self.requestID = manager.requestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, options: options) { result, _ in
             if let result = result {
                 self.image = result
             }

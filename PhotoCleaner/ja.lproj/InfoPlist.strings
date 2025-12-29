@@ -1,0 +1,3 @@
+/* Japanese InfoPlist.strings */
+"NSPhotoLibraryUsageDescription" = "似ている写真をまとめて整理するために、アルバムへのアクセス権限が必要です。";
+"NSPhotoLibraryAddUsageDescription" = "写真を整理・管理するために権限が必要です。";
